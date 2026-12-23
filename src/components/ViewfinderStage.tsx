@@ -26,6 +26,7 @@ interface ViewfinderStageProps {
   turnRole: 'sender' | 'recipient';
   selfStream: MediaStream | null;
   partnerStream: MediaStream | null;
+  partnerPreviewUrl: string | null;
   selfVideoRef: RefObject<HTMLVideoElement | null>;
   partnerVideoRef: RefObject<HTMLVideoElement | null>;
   selfUploadedPhotos: string[];
@@ -71,6 +72,7 @@ export function ViewfinderStage({
   turnRole,
   selfStream,
   partnerStream,
+  partnerPreviewUrl,
   selfVideoRef,
   partnerVideoRef,
   selfUploadedPhotos,
@@ -235,17 +237,33 @@ export function ViewfinderStage({
           />
         );
       }
+      if (partnerPreviewUrl) {
+        return (
+          <img
+            src={partnerPreviewUrl}
+            alt="Pratinjau kamera pasangan"
+            className="h-full w-full object-cover"
+            style={{ filter: partnerFilterCss }}
+          />
+        );
+      }
       return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center">
-          <p className="text-[13px] font-medium text-[var(--text-primary)]">
-            {liveState === 'waiting'
-              ? `Menunggu di ruang ${roomCode}`
-              : 'Kamera pasangan'}
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-3 text-center sm:p-6">
+          <p className="text-[12px] font-medium text-[var(--text-primary)] sm:text-[13px]">
+            {liveState === 'connected'
+              ? 'Pasangan sudah terhubung'
+              : liveState === 'waiting'
+                ? `Menunggu di ruang ${roomCode}`
+                : liveState === 'connecting'
+                  ? 'Menghubungkan ruang...'
+                  : 'Kamera pasangan'}
           </p>
-          <p className="max-w-[220px] text-[12px] text-[var(--text-muted)]">
-            {liveState === 'waiting'
-              ? 'Bagikan kode ruang atau salin tautan agar pasangan langsung bergabung'
-              : 'Masuk ruang live di panel kiri untuk melihat kamera pasangan secara langsung'}
+          <p className="hidden max-w-[220px] text-[12px] text-[var(--text-muted)] sm:block">
+            {liveState === 'connected'
+              ? 'Menunggu pasangan menyalakan kamera, atau kamu bisa langsung jepret bersama'
+              : liveState === 'waiting'
+                ? 'Bagikan kode ruang atau salin tautan agar pasangan langsung bergabung'
+                : 'Masuk ruang live untuk melihat kamera pasangan secara langsung'}
           </p>
         </div>
       );

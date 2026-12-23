@@ -39,6 +39,13 @@ function createEmptyFrames(count: number): CapturedPair[] {
   }));
 }
 
+function generateInitialRoomCode(): string {
+  const words = ['TEMU', 'KOTA', 'SENJA', 'PAGI', 'MALAM', 'DUA'];
+  const word = words[Math.floor(Math.random() * words.length)];
+  const digits = String(1000 + Math.floor(Math.random() * 8999));
+  return `${word}-${digits}`;
+}
+
 async function readAndResizeImageFile(file: File, maxEdge = 1280): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -111,10 +118,11 @@ export function App() {
   const [isCapturingSequence, setIsCapturingSequence] = useState(false);
   const [flashActive, setFlashActive] = useState(false);
 
-  const [roomCode, setRoomCode] = useState('SENJA-24');
+  const [roomCode, setRoomCode] = useState(() => generateInitialRoomCode());
   const [liveState, setLiveState] = useState<LiveConnectionState>('disconnected');
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [partnerPreviewUrl, setPartnerPreviewUrl] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<'camera' | 'controls' | 'strip'>('camera');
 
   const selfCamera = useMediaStreamSource();
@@ -124,6 +132,11 @@ export function App() {
   const partnerVideoRef = useRef<HTMLVideoElement | null>(null);
   const roomClientRef = useRef<LiveRoomClient | null>(null);
   const captureSequenceCancelRef = useRef(false);
+  const captureSingleRef = useRef<(targetIndex?: number, fromRemote?: boolean) => Promise<void>>(
+    async () => {}
+  );
+  const captureAllRef = useRef<(fromRemote?: boolean) => Promise<void>>(async () => {});
+  const autoJoinRoomRef = useRef<string | null>(null);
 
   const totalFrames = STRIP_LAYOUTS[layoutId].frameCount;
 
@@ -206,8 +219,10 @@ export function App() {
           setMatchStatusText('Tautan giliran tidak ditemukan atau sudah kedaluwarsa.');
         });
     } else if (roomParam) {
+      const normalized = roomParam.trim().toUpperCase();
       setMode('live');
-      setRoomCode(roomParam.toUpperCase());
+      setRoomCode(normalized);
+      autoJoinRoomRef.current = normalized;
     }
   }, [applyTurnPayload]);
 
@@ -250,6 +265,9 @@ export function App() {
         const activeStream = mode === 'live' ? remoteStream : partnerScreen.stream;
         if (activeStream && partnerVideoRef.current && partnerVideoRef.current.readyState >= 2) {
           return partnerVideoRef.current;
+        }
+        if (mode === 'live' && partnerPreviewUrl) {
+          return loadImageElement(partnerPreviewUrl).catch(() => null);
         }
         if (mode === 'solo') {
           const uploadedUrl = partnerUploadedPhotos[slotIndex] ?? partnerUploadedPhotos[0];
@@ -400,6 +418,7 @@ export function App() {
       getSlotDimensions,
       mirrorSelf,
       mode,
+      partnerPreviewUrl,
       partnerScreen.stream,
       partnerUploadedPhotos,
       remoteStream,
@@ -552,7 +571,10 @@ export function App() {
     ]
   );
 
-  // Live WebSocket + WebRTC Room initialization
+  captureSingleRef.current = handleCaptureSingleFrame;
+  captureAllRef.current = handleCaptureAllFrames;
+
+  // Live WebSocket / WSS + WebRTC Room initialization
   useEffect(() => {
     const client = new LiveRoomClient({
       onConnectionChange: (state, info) => {
@@ -561,6 +583,9 @@ export function App() {
       },
       onRemoteStream: (stream) => {
         setRemoteStream(stream);
+      },
+      onPartnerPreview: (dataUrl) => {
+        setPartnerPreviewUrl(dataUrl);
       },
       onPartnerProfile: (city) => {
         setRightCity(city);
@@ -573,10 +598,10 @@ export function App() {
       },
       onSyncedCountdown: (_targetTs, frameIndex) => {
         if (frameIndex === 'all') {
-          void handleCaptureAllFrames(true);
+          void captureAllRef.current(true);
         } else {
           setActiveFrameIndex(frameIndex);
-          void handleCaptureSingleFrame(frameIndex, true);
+          void captureSingleRef.current(frameIndex, true);
         }
       },
       onPartnerCapturedFrame: (frameIndex, dataUrl) => {
@@ -592,10 +617,16 @@ export function App() {
     });
     roomClientRef.current = client;
 
+    if (autoJoinRoomRef.current) {
+      const code = autoJoinRoomRef.current;
+      autoJoinRoomRef.current = null;
+      client.connect(code, leftCity, selfCamera.stream);
+    }
+
     return () => {
       client.disconnect();
     };
-    // Intentionally register client callbacks once; dynamic capture handlers called via latest closure refs below
+    // Register client callbacks once; dynamic capture handlers use latest refs
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1060,24 +1091,38 @@ export function App() {
                   Masuk ruang
                 </button>
               )}
-              <span className="w-full text-[11px] text-[var(--text-muted)]">
-                {liveState === 'connected'
-                  ? 'Pasangan terhubung'
-                  : liveState === 'waiting'
-                    ? `Menunggu pasangan masuk kode ${roomCode}`
-                    : liveState === 'connecting'
-                      ? 'Menghubungkan ruang...'
-                      : liveMessage || 'Masukkan kode yang sama dengan pasangan'}
-              </span>
+              <div className="flex w-full items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    liveState === 'connected'
+                      ? 'bg-[var(--positive)]'
+                      : liveState === 'waiting'
+                        ? 'bg-[var(--accent)]'
+                        : liveState === 'error'
+                          ? 'bg-[var(--negative)]'
+                          : 'bg-[var(--text-muted)]/40'
+                  }`}
+                />
+                <span>
+                  {liveState === 'connected'
+                    ? 'Pasangan terhubung'
+                    : liveState === 'waiting'
+                      ? `Menunggu pasangan masuk kode ${roomCode}`
+                      : liveState === 'connecting'
+                        ? 'Menghubungkan ruang...'
+                        : liveMessage || 'Masukkan kode yang sama dengan pasangan'}
+                </span>
+              </div>
             </div>
           )}
 
           <ViewfinderStage
-          mode={mode}
-          turnRole={turnRole}
-          selfStream={selfCamera.stream}
-          partnerStream={mode === 'live' ? remoteStream : partnerScreen.stream}
-          selfVideoRef={selfVideoRef}
+            mode={mode}
+            turnRole={turnRole}
+            selfStream={selfCamera.stream}
+            partnerStream={mode === 'live' ? remoteStream : partnerScreen.stream}
+            partnerPreviewUrl={mode === 'live' ? partnerPreviewUrl : null}
+            selfVideoRef={selfVideoRef}
           partnerVideoRef={partnerVideoRef}
           selfUploadedPhotos={selfUploadedPhotos}
           partnerUploadedPhotos={partnerUploadedPhotos}
