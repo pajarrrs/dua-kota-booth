@@ -11,6 +11,7 @@ export interface RoomConfigSync {
 }
 
 export interface RoomCallbacks {
+  getLocalVideoElement: () => HTMLVideoElement | null;
   onConnectionChange: (state: LiveConnectionState, info?: string) => void;
   onRemoteStream: (stream: MediaStream | null) => void;
   onPartnerPreview: (dataUrl: string | null) => void;
@@ -56,6 +57,11 @@ export class LiveRoomClient {
   private ws: WebSocket | null = null;
   private mqtt: MqttWssClient | null = null;
   private pc: RTCPeerConnection | null = null;
+  private pendingIceCandidates: RTCIceCandidateInit[] = [];
+  private pendingRemoteStream: MediaStream | null = null;
+  private webrtcFramesVerified = false;
+  private isPolitePeer = false;
+  private makingOffer = false;
   private transport: 'none' | 'ws' | 'mqtt' = 'none';
   private roomTopic = '';
   private roomCode = '';
@@ -64,9 +70,9 @@ export class LiveRoomClient {
   private lastPartnerSeenAt = 0;
   private heartbeatTimer: number | null = null;
   private previewTimer: number | null = null;
+  private statsTimer: number | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
-  private previewVideo: HTMLVideoElement | null = null;
-  private hasRemoteStream = false;
+  private fallbackVideo: HTMLVideoElement | null = null;
   private localStream: MediaStream | null = null;
   private localCity: CityProfile = { label: 'Jakarta', timeZone: 'Asia/Jakarta' };
   private disconnectedByUser = false;
@@ -181,7 +187,7 @@ export class LiveRoomClient {
           from: this.clientId,
           profile: { city: this.localCity },
         });
-        this.startMqttLoops();
+        this.startRoomLoops();
       },
       onMessage: (_topic, rawPayload) => {
         if (this.disconnectedByUser) return;
@@ -197,7 +203,7 @@ export class LiveRoomClient {
       },
       onError: (reason) => {
         if (this.disconnectedByUser) return;
-        this.stopMqttLoops();
+        this.stopRoomLoops();
         this.closePeerConnection();
         this.callbacks.onConnectionChange('error', reason);
       },
@@ -207,8 +213,8 @@ export class LiveRoomClient {
     client.connect();
   }
 
-  private startMqttLoops() {
-    this.stopMqttLoops();
+  private startRoomLoops() {
+    this.stopRoomLoops();
 
     this.heartbeatTimer = window.setInterval(() => {
       if (this.disconnectedByUser || this.transport !== 'mqtt') return;
@@ -218,7 +224,6 @@ export class LiveRoomClient {
         profile: { city: this.localCity },
       });
 
-      // Detect stale partner if no ping/message received for 14 seconds
       if (
         this.partnerClientId &&
         this.lastPartnerSeenAt > 0 &&
@@ -228,30 +233,33 @@ export class LiveRoomClient {
       }
     }, 3500);
 
-    // Send lightweight camera preview over WSS whenever connected and WebRTC stream is not yet live
+    // Stream lightweight live video preview over WSS/WS whenever partner is present
+    // and WebRTC has not yet verified actual decoded video frames
     this.previewTimer = window.setInterval(() => {
       if (
         this.disconnectedByUser ||
-        this.transport !== 'mqtt' ||
         !this.partnerClientId ||
         !this.localStream ||
-        this.hasRemoteStream
+        this.webrtcFramesVerified
       ) {
         return;
       }
-      const previewUrl = this.grabTinyPreviewFrame(this.localStream);
+      const previewUrl = this.grabLivePreviewFrame(this.localStream);
       if (previewUrl) {
-        this.publishMqtt({
+        this.send({
           type: 'sync-preview',
-          from: this.clientId,
-          target: this.partnerClientId,
           dataUrl: previewUrl,
         });
       }
-    }, 650);
+    }, 360);
+
+    // Periodically verify if WebRTC is truly delivering decoded frames
+    this.statsTimer = window.setInterval(() => {
+      void this.verifyWebRtcInboundFrames();
+    }, 1000);
   }
 
-  private stopMqttLoops() {
+  private stopRoomLoops() {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -260,49 +268,86 @@ export class LiveRoomClient {
       window.clearInterval(this.previewTimer);
       this.previewTimer = null;
     }
-    if (this.previewVideo) {
-      this.previewVideo.srcObject = null;
-      this.previewVideo = null;
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.fallbackVideo) {
+      this.fallbackVideo.srcObject = null;
+      this.fallbackVideo = null;
     }
   }
 
-  private grabTinyPreviewFrame(stream: MediaStream): string | null {
+  private async verifyWebRtcInboundFrames() {
+    if (!this.pc || !this.pendingRemoteStream || this.disconnectedByUser) return;
+    const iceOk =
+      this.pc.iceConnectionState === 'connected' ||
+      this.pc.iceConnectionState === 'completed' ||
+      this.pc.connectionState === 'connected';
+    if (!iceOk) return;
+
+    try {
+      const stats = await this.pc.getStats();
+      let hasDecodedVideo = false;
+      stats.forEach((report) => {
+        if (
+          report.type === 'inbound-rtp' &&
+          report.kind === 'video' &&
+          ((typeof report.framesDecoded === 'number' && report.framesDecoded > 0) ||
+            (typeof report.bytesReceived === 'number' && report.bytesReceived > 2000))
+        ) {
+          hasDecodedVideo = true;
+        }
+      });
+
+      if (hasDecodedVideo && !this.webrtcFramesVerified) {
+        this.webrtcFramesVerified = true;
+        this.callbacks.onPartnerPreview(null);
+        this.callbacks.onRemoteStream(this.pendingRemoteStream);
+      }
+    } catch {
+      // Keep preview fallback running if getStats fails
+    }
+  }
+
+  private grabLivePreviewFrame(stream: MediaStream): string | null {
     const track = stream.getVideoTracks()[0];
     if (!track || track.readyState !== 'live') return null;
 
-    if (!this.previewVideo) {
-      const video = document.createElement('video');
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = stream;
-      void video.play().catch(() => {});
-      this.previewVideo = video;
-      return null;
+    // Prefer the actively mounted DOM <video> element so mobile browsers decode frames reliably
+    let sourceVideo = this.callbacks.getLocalVideoElement();
+    if (!sourceVideo || sourceVideo.readyState < 2 || sourceVideo.videoWidth === 0) {
+      if (!this.fallbackVideo) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        void video.play().catch(() => {});
+        this.fallbackVideo = video;
+      } else if (this.fallbackVideo.srcObject !== stream) {
+        this.fallbackVideo.srcObject = stream;
+        void this.fallbackVideo.play().catch(() => {});
+      }
+      sourceVideo = this.fallbackVideo;
     }
 
-    if (this.previewVideo.srcObject !== stream) {
-      this.previewVideo.srcObject = stream;
-      void this.previewVideo.play().catch(() => {});
-      return null;
-    }
-
-    if (this.previewVideo.readyState < 2 || this.previewVideo.videoWidth === 0) {
+    if (!sourceVideo || sourceVideo.readyState < 2 || sourceVideo.videoWidth === 0) {
       return null;
     }
 
     if (!this.previewCanvas) {
       this.previewCanvas = document.createElement('canvas');
     }
-    const targetW = 240;
-    const ratio = this.previewVideo.videoHeight / Math.max(1, this.previewVideo.videoWidth);
-    const targetH = Math.max(120, Math.round(targetW * ratio));
+    const targetW = 320;
+    const ratio = sourceVideo.videoHeight / Math.max(1, sourceVideo.videoWidth);
+    const targetH = Math.max(160, Math.round(targetW * ratio));
     this.previewCanvas.width = targetW;
     this.previewCanvas.height = targetH;
 
     const ctx = this.previewCanvas.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(this.previewVideo, 0, 0, targetW, targetH);
-    return this.previewCanvas.toDataURL('image/jpeg', 0.62);
+    ctx.drawImage(sourceVideo, 0, 0, targetW, targetH);
+    return this.previewCanvas.toDataURL('image/jpeg', 0.65);
   }
 
   private async handleMqttMessage(msg: Record<string, any>) {
@@ -334,32 +379,7 @@ export class LiveRoomClient {
         break;
       }
 
-      case 'hello': {
-        if (!senderId) return;
-        const isNewPartner = this.partnerClientId !== senderId;
-        this.partnerClientId = senderId;
-        this.lastPartnerSeenAt = Date.now();
-
-        if (msg.profile?.city) {
-          this.callbacks.onPartnerProfile(msg.profile.city);
-        }
-
-        this.publishMqtt({
-          type: 'welcome',
-          from: this.clientId,
-          target: senderId,
-          profile: { city: this.localCity },
-        });
-
-        this.callbacks.onConnectionChange('connected');
-
-        if (isNewPartner) {
-          const shouldOffer = this.clientId < senderId;
-          await this.setupPeerConnection(shouldOffer);
-        }
-        break;
-      }
-
+      case 'hello':
       case 'welcome': {
         if (!senderId) return;
         const isNewPartner = this.partnerClientId !== senderId;
@@ -370,10 +390,20 @@ export class LiveRoomClient {
           this.callbacks.onPartnerProfile(msg.profile.city);
         }
 
+        if (msg.type === 'hello') {
+          this.publishMqtt({
+            type: 'welcome',
+            from: this.clientId,
+            target: senderId,
+            profile: { city: this.localCity },
+          });
+        }
+
         this.callbacks.onConnectionChange('connected');
 
         if (isNewPartner) {
           const shouldOffer = this.clientId < senderId;
+          this.isPolitePeer = !shouldOffer;
           await this.setupPeerConnection(shouldOffer);
         }
         break;
@@ -393,20 +423,15 @@ export class LiveRoomClient {
             profile: { city: this.localCity },
           });
           this.callbacks.onConnectionChange('connected');
-          await this.setupPeerConnection(this.clientId < senderId);
+          const shouldOffer = this.clientId < senderId;
+          this.isPolitePeer = !shouldOffer;
+          await this.setupPeerConnection(shouldOffer);
         }
         break;
       }
 
       case 'bye': {
         this.handlePartnerLeft();
-        break;
-      }
-
-      case 'sync-preview': {
-        if (typeof msg.dataUrl === 'string' && !this.hasRemoteStream) {
-          this.callbacks.onPartnerPreview(msg.dataUrl);
-        }
         break;
       }
 
@@ -419,7 +444,6 @@ export class LiveRoomClient {
   private handlePartnerLeft() {
     this.partnerClientId = null;
     this.lastPartnerSeenAt = 0;
-    this.hasRemoteStream = false;
     this.closePeerConnection();
     this.callbacks.onRemoteStream(null);
     this.callbacks.onPartnerPreview(null);
@@ -440,22 +464,27 @@ export class LiveRoomClient {
         if (existing.length > 0) {
           const partner = existing[0];
           this.partnerClientId = partner.peerId;
+          this.isPolitePeer = false;
           if (partner.profile?.city) {
             this.callbacks.onPartnerProfile(partner.profile.city);
           }
           this.callbacks.onConnectionChange('connected');
+          this.startRoomLoops();
           await this.setupPeerConnection(true);
         } else {
+          this.isPolitePeer = true;
           this.callbacks.onConnectionChange(
             'waiting',
             `Menunggu pasangan masuk kode ${this.roomCode}`
           );
+          this.startRoomLoops();
         }
         break;
       }
 
       case 'peer-joined': {
         this.partnerClientId = msg.peerId || 'ws-peer';
+        this.isPolitePeer = true;
         if (msg.profile?.city) {
           this.callbacks.onPartnerProfile(msg.profile.city);
         }
@@ -485,6 +514,13 @@ export class LiveRoomClient {
         break;
       }
 
+      case 'sync-preview': {
+        if (typeof msg.dataUrl === 'string' && !this.webrtcFramesVerified) {
+          this.callbacks.onPartnerPreview(msg.dataUrl);
+        }
+        break;
+      }
+
       case 'rtc-offer': {
         if (msg.sdp) {
           await this.handleOffer(msg.sdp);
@@ -493,15 +529,20 @@ export class LiveRoomClient {
       }
 
       case 'rtc-answer': {
-        if (this.pc && msg.sdp) {
+        if (this.pc && msg.sdp && this.pc.signalingState === 'have-local-offer') {
           await this.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(() => {});
+          await this.flushPendingIceCandidates();
         }
         break;
       }
 
       case 'rtc-ice': {
-        if (this.pc && msg.candidate) {
-          await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+        if (msg.candidate) {
+          if (!this.pc || !this.pc.remoteDescription) {
+            this.pendingIceCandidates.push(msg.candidate);
+          } else {
+            await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+          }
         }
         break;
       }
@@ -543,20 +584,23 @@ export class LiveRoomClient {
     this.localStream = stream;
     if (!stream || !this.pc) return;
 
-    const senders = this.pc.getSenders();
     const videoTrack = stream.getVideoTracks()[0];
     if (!videoTrack) return;
 
-    const videoSender = senders.find((s) => s.track?.kind === 'video');
-    if (videoSender) {
-      await videoSender.replaceTrack(videoTrack);
+    const transceivers = this.pc.getTransceivers();
+    const videoTransceiver = transceivers.find(
+      (t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video'
+    );
+
+    if (videoTransceiver) {
+      videoTransceiver.direction = 'sendrecv';
+      await videoTransceiver.sender.replaceTrack(videoTrack);
     } else {
       this.pc.addTrack(videoTrack, stream);
-      if (this.pc.signalingState === 'stable') {
-        const offer = await this.pc.createOffer();
-        await this.pc.setLocalDescription(offer);
-        this.send({ type: 'rtc-offer', sdp: offer });
-      }
+    }
+
+    if (this.pc.signalingState === 'stable') {
+      await this.createAndSendOffer();
     }
   }
 
@@ -583,7 +627,7 @@ export class LiveRoomClient {
 
   disconnect() {
     this.disconnectedByUser = true;
-    this.stopMqttLoops();
+    this.stopRoomLoops();
 
     if (this.transport === 'mqtt' && this.mqtt) {
       this.publishMqtt({ type: 'bye', from: this.clientId });
@@ -602,7 +646,6 @@ export class LiveRoomClient {
 
     this.transport = 'none';
     this.partnerClientId = null;
-    this.hasRemoteStream = false;
     this.callbacks.onRemoteStream(null);
     this.callbacks.onPartnerPreview(null);
     this.callbacks.onConnectionChange('disconnected');
@@ -633,18 +676,31 @@ export class LiveRoomClient {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     this.pc = pc;
 
-    if (this.localStream) {
-      for (const track of this.localStream.getTracks()) {
-        pc.addTrack(track, this.localStream);
-      }
+    const videoTrack = this.localStream?.getVideoTracks()[0];
+    if (videoTrack && this.localStream) {
+      pc.addTrack(videoTrack, this.localStream);
+    } else {
+      pc.addTransceiver('video', { direction: 'sendrecv' });
     }
 
     pc.ontrack = (event) => {
-      const [remoteStream] = event.streams;
-      if (remoteStream) {
-        this.hasRemoteStream = true;
-        this.callbacks.onPartnerPreview(null);
-        this.callbacks.onRemoteStream(remoteStream);
+      const stream = event.streams[0] ?? new MediaStream([event.track]);
+      this.pendingRemoteStream = stream;
+      void this.verifyWebRtcInboundFrames();
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (
+        pc.iceConnectionState === 'connected' ||
+        pc.iceConnectionState === 'completed'
+      ) {
+        void this.verifyWebRtcInboundFrames();
+      } else if (
+        pc.iceConnectionState === 'failed' ||
+        pc.iceConnectionState === 'disconnected'
+      ) {
+        this.webrtcFramesVerified = false;
+        this.callbacks.onRemoteStream(null);
       }
     };
 
@@ -655,9 +711,20 @@ export class LiveRoomClient {
     };
 
     if (shouldCreateOffer) {
-      const offer = await pc.createOffer({ offerToReceiveVideo: true });
-      await pc.setLocalDescription(offer);
-      this.send({ type: 'rtc-offer', sdp: offer });
+      await this.createAndSendOffer();
+    }
+  }
+
+  private async createAndSendOffer() {
+    if (!this.pc || this.makingOffer) return;
+    try {
+      this.makingOffer = true;
+      const offer = await this.pc.createOffer();
+      if (this.pc.signalingState !== 'stable') return;
+      await this.pc.setLocalDescription(offer);
+      this.send({ type: 'rtc-offer', sdp: this.pc.localDescription });
+    } finally {
+      this.makingOffer = false;
     }
   }
 
@@ -666,14 +733,48 @@ export class LiveRoomClient {
       await this.setupPeerConnection(false);
     }
     if (!this.pc) return;
-    await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
-    this.send({ type: 'rtc-answer', sdp: answer });
+
+    const offerCollision = this.makingOffer || this.pc.signalingState !== 'stable';
+    if (offerCollision && !this.isPolitePeer) {
+      return;
+    }
+
+    try {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+      await this.flushPendingIceCandidates();
+
+      const videoTrack = this.localStream?.getVideoTracks()[0];
+      if (videoTrack) {
+        const videoTransceiver = this.pc
+          .getTransceivers()
+          .find((t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video');
+        if (videoTransceiver) {
+          videoTransceiver.direction = 'sendrecv';
+          await videoTransceiver.sender.replaceTrack(videoTrack);
+        }
+      }
+
+      const answer = await this.pc.createAnswer();
+      await this.pc.setLocalDescription(answer);
+      this.send({ type: 'rtc-answer', sdp: this.pc.localDescription });
+    } catch {
+      // Ignore transient signaling race; preview fallback remains active
+    }
+  }
+
+  private async flushPendingIceCandidates() {
+    if (!this.pc || !this.pc.remoteDescription) return;
+    const candidates = this.pendingIceCandidates.splice(0);
+    for (const candidate of candidates) {
+      await this.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+    }
   }
 
   private closePeerConnection() {
-    this.hasRemoteStream = false;
+    this.pendingIceCandidates = [];
+    this.pendingRemoteStream = null;
+    this.webrtcFramesVerified = false;
+    this.makingOffer = false;
     if (this.pc) {
       this.pc.close();
       this.pc = null;

@@ -577,6 +577,7 @@ export function App() {
   // Live WebSocket / WSS + WebRTC Room initialization
   useEffect(() => {
     const client = new LiveRoomClient({
+      getLocalVideoElement: () => selfVideoRef.current,
       onConnectionChange: (state, info) => {
         setLiveState(state);
         setLiveMessage(info ?? null);
@@ -620,6 +621,9 @@ export function App() {
     if (autoJoinRoomRef.current) {
       const code = autoJoinRoomRef.current;
       autoJoinRoomRef.current = null;
+      if (selfCamera.status === 'idle' && selfUploadedPhotos.length === 0) {
+        void selfCamera.startCamera();
+      }
       client.connect(code, leftCity, selfCamera.stream);
     }
 
@@ -632,7 +636,7 @@ export function App() {
 
   // Forward local camera stream updates into active LiveRoomClient
   useEffect(() => {
-    if (mode === 'live' && selfCamera.stream) {
+    if (mode === 'live') {
       void roomClientRef.current?.attachLocalStream(selfCamera.stream);
     }
   }, [mode, selfCamera.stream]);
@@ -868,6 +872,13 @@ export function App() {
     if (nextMode !== 'live' && liveState !== 'disconnected') {
       roomClientRef.current?.disconnect();
     }
+    if (
+      nextMode === 'live' &&
+      selfCamera.status === 'idle' &&
+      selfUploadedPhotos.length === 0
+    ) {
+      void selfCamera.startCamera();
+    }
     setMode(nextMode);
   };
 
@@ -963,6 +974,9 @@ export function App() {
           liveState={liveState}
           liveMessage={liveMessage}
           onJoinRoom={() => {
+            if (selfCamera.status === 'idle' && selfUploadedPhotos.length === 0) {
+              void selfCamera.startCamera();
+            }
             roomClientRef.current?.connect(roomCode, leftCity, selfCamera.stream);
           }}
           onLeaveRoom={() => {
@@ -1085,7 +1099,12 @@ export function App() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => roomClientRef.current?.connect(roomCode, leftCity, selfCamera.stream)}
+                  onClick={() => {
+                    if (selfCamera.status === 'idle' && selfUploadedPhotos.length === 0) {
+                      void selfCamera.startCamera();
+                    }
+                    roomClientRef.current?.connect(roomCode, leftCity, selfCamera.stream);
+                  }}
                   className="h-8 rounded-[6px] bg-[var(--accent)] px-3 text-[12px] font-medium text-[#161513]"
                 >
                   Masuk ruang
