@@ -115,6 +115,7 @@ export function App() {
   const [liveState, setLiveState] = useState<LiveConnectionState>('disconnected');
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [mobileTab, setMobileTab] = useState<'camera' | 'controls' | 'strip'>('camera');
 
   const selfCamera = useMediaStreamSource();
   const partnerScreen = useMediaStreamSource();
@@ -865,8 +866,46 @@ export function App() {
         onDownloadPng={handleDownloadPng}
       />
 
+      {/* Mobile Studio Section Tabs (< lg) */}
+      <div className="grid grid-cols-3 gap-1 border-b border-[var(--hairline)] bg-[var(--bg-card)] px-3 py-2 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab('camera')}
+          className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
+            mobileTab === 'camera'
+              ? 'bg-[var(--bg-raised)] text-[var(--text-primary)]'
+              : 'text-[var(--text-muted)]'
+          }`}
+        >
+          Kamera
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('controls')}
+          className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
+            mobileTab === 'controls'
+              ? 'bg-[var(--bg-raised)] text-[var(--text-primary)]'
+              : 'text-[var(--text-muted)]'
+          }`}
+        >
+          Filter & Ruang
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('strip')}
+          className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
+            mobileTab === 'strip'
+              ? 'bg-[var(--bg-raised)] text-[var(--text-primary)]'
+              : 'text-[var(--text-muted)]'
+          }`}
+        >
+          Hasil ({capturedFrameCount}/{totalFrames})
+        </button>
+      </div>
+
       <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
-        <ControlRail
+        <div className={`${mobileTab === 'controls' ? 'flex' : 'hidden'} lg:flex lg:min-h-0`}>
+          <ControlRail
           mode={mode}
           turnRole={turnRole}
           onTurnRoleChange={setTurnRole}
@@ -975,9 +1014,65 @@ export function App() {
           onRightCityChange={setRightCity}
           note={note}
           onNoteChange={setNote}
-        />
+          />
+        </div>
 
-        <ViewfinderStage
+        <div
+          className={`${mobileTab === 'camera' ? 'flex' : 'hidden'} flex-1 flex-col lg:flex lg:min-h-0`}
+        >
+          {mode === 'live' && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--hairline)] bg-[var(--bg-card)] px-3 py-2.5 lg:hidden">
+              <input
+                type="text"
+                value={roomCode}
+                onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                placeholder="Kode ruang"
+                aria-label="Kode ruang live"
+                className="h-8 min-w-0 flex-1 rounded-[6px] border border-[var(--hairline)] bg-[var(--bg-deep)] px-2.5 font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
+              {liveState === 'waiting' || liveState === 'connected' || liveState === 'connecting' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => roomClientRef.current?.disconnect()}
+                    className="h-8 rounded-[6px] border border-[var(--hairline)] bg-[var(--bg-raised)] px-3 text-[12px] font-medium text-[var(--text-primary)]"
+                  >
+                    Keluar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/?ruang=${encodeURIComponent(roomCode)}`;
+                      navigator.clipboard?.writeText(url).catch(() => {});
+                      setLiveMessage('Tautan ruang disalin ke papan klip.');
+                    }}
+                    className="h-8 rounded-[6px] border border-[var(--hairline)] bg-[var(--bg-deep)] px-2.5 text-[12px] text-[var(--text-secondary)]"
+                  >
+                    Salin
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => roomClientRef.current?.connect(roomCode, leftCity, selfCamera.stream)}
+                  className="h-8 rounded-[6px] bg-[var(--accent)] px-3 text-[12px] font-medium text-[#161513]"
+                >
+                  Masuk ruang
+                </button>
+              )}
+              <span className="w-full text-[11px] text-[var(--text-muted)]">
+                {liveState === 'connected'
+                  ? 'Pasangan terhubung'
+                  : liveState === 'waiting'
+                    ? `Menunggu pasangan masuk kode ${roomCode}`
+                    : liveState === 'connecting'
+                      ? 'Menghubungkan ruang...'
+                      : liveMessage || 'Masukkan kode yang sama dengan pasangan'}
+              </span>
+            </div>
+          )}
+
+          <ViewfinderStage
           mode={mode}
           turnRole={turnRole}
           selfStream={selfCamera.stream}
@@ -1021,9 +1116,11 @@ export function App() {
           onCaptureAllFrames={() => {
             void handleCaptureAllFrames();
           }}
-        />
+          />
+        </div>
 
-        <PrintedStripPanel
+        <div className={`${mobileTab === 'strip' ? 'flex' : 'hidden'} lg:flex lg:min-h-0`}>
+          <PrintedStripPanel
           mode={mode}
           turnRole={turnRole}
           layoutId={layoutId}
@@ -1041,7 +1138,8 @@ export function App() {
           onShareTurnLink={handleShareTurnLink}
           onDownloadTurnFile={handleDownloadTurnFile}
           onResetFrames={handleResetFrames}
-        />
+          />
+        </div>
       </div>
     </div>
   );

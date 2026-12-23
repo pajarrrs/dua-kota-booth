@@ -148,28 +148,30 @@ export function ViewfinderStage({
     }
 
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--hairline)] bg-[var(--bg-card)] text-[var(--text-secondary)]">
-          <Camera className="h-5 w-5" strokeWidth={1.5} />
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-2.5 text-center sm:gap-3 sm:p-6">
+        <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--hairline)] bg-[var(--bg-card)] text-[var(--text-secondary)] sm:h-10 sm:w-10">
+          <Camera className="h-4 w-4 sm:h-5 sm:w-5" strokeWidth={1.5} />
         </div>
         <div className="max-w-[200px]">
-          <p className="text-[13px] font-medium text-[var(--text-primary)]">Sisi kamu siap</p>
-          <p className="mt-1 text-[12px] text-[var(--text-muted)]">
+          <p className="text-[12px] font-medium text-[var(--text-primary)] sm:text-[13px]">
+            Sisi kamu siap
+          </p>
+          <p className="mt-1 hidden text-[12px] text-[var(--text-muted)] sm:block">
             Nyalakan kamera atau pilih foto dari perangkat
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onStartCamera}
-            className="h-8 rounded-[8px] bg-[var(--text-primary)] px-3 text-[12px] font-medium text-[#161513] hover:bg-[#e5ded0]"
+            className="h-8 rounded-[8px] bg-[var(--text-primary)] px-2.5 text-[11px] font-medium text-[#161513] hover:bg-[#e5ded0] sm:px-3 sm:text-[12px]"
           >
             Nyalakan kamera
           </button>
           <button
             type="button"
             onClick={() => selfInputRef.current?.click()}
-            className="h-8 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-card)] px-3 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="h-8 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-card)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:px-3 sm:text-[12px]"
           >
             Pilih foto
           </button>
@@ -273,28 +275,30 @@ export function ViewfinderStage({
     }
 
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--hairline)] bg-[var(--bg-card)] text-[var(--text-secondary)]">
-          <Upload className="h-5 w-5" strokeWidth={1.5} />
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-2.5 text-center sm:gap-3 sm:p-6">
+        <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--hairline)] bg-[var(--bg-card)] text-[var(--text-secondary)] sm:h-10 sm:w-10">
+          <Upload className="h-4 w-4 sm:h-5 sm:w-5" strokeWidth={1.5} />
         </div>
         <div className="max-w-[210px]">
-          <p className="text-[13px] font-medium text-[var(--text-primary)]">Sisi pasangan</p>
-          <p className="mt-1 text-[12px] text-[var(--text-muted)]">
+          <p className="text-[12px] font-medium text-[var(--text-primary)] sm:text-[13px]">
+            Sisi pasangan
+          </p>
+          <p className="mt-1 hidden text-[12px] text-[var(--text-muted)] sm:block">
             Unggah 1–4 foto pasangan atau tangkap jendela video call
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => partnerInputRef.current?.click()}
-            className="h-8 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-raised)] px-3 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--hairline-strong)]"
+            className="h-8 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-raised)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--hairline-strong)] sm:px-3 sm:text-[12px]"
           >
             Unggah foto
           </button>
           <button
             type="button"
             onClick={onStartPartnerScreenCapture}
-            className="flex h-8 items-center gap-1.5 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-card)] px-3 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="hidden h-8 items-center gap-1.5 rounded-[8px] border border-[var(--hairline)] bg-[var(--bg-card)] px-3 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:flex"
           >
             <Monitor className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>Layar call</span>
@@ -305,7 +309,7 @@ export function ViewfinderStage({
   };
 
   return (
-    <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[var(--bg-page)] px-4 py-6 lg:px-6">
+    <main className="flex flex-1 flex-col items-center justify-start overflow-y-auto bg-[var(--bg-page)] px-3 py-4 sm:px-4 sm:py-6 lg:justify-center lg:px-6">
       <input
         ref={selfInputRef}
         type="file"
@@ -410,8 +414,8 @@ export function ViewfinderStage({
 
           {/* Dual-Camera Stage */}
           <div
-            className={`relative grid aspect-[16/10] w-full grid-cols-2 overflow-hidden rounded-[8px] bg-[#11100e] ${
-              seamlessCenter ? 'gap-0' : 'gap-2'
+            className={`relative grid aspect-[4/3] w-full grid-cols-2 overflow-hidden rounded-[8px] bg-[#11100e] sm:aspect-[16/10] ${
+              seamlessCenter ? 'gap-0' : 'gap-1.5 sm:gap-2'
             }`}
           >
             <div className="relative h-full w-full overflow-hidden bg-[#171513]">
@@ -462,12 +466,12 @@ export function ViewfinderStage({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
             <button
               type="button"
               onClick={onCaptureSingleFrame}
               disabled={isCapturingSequence}
-              className="flex h-10 items-center gap-2 rounded-[8px] border border-[var(--hairline-strong)] bg-[var(--bg-raised)] px-4 text-[13px] font-medium text-[var(--text-primary)] transition-[background-color,transform] duration-150 hover:bg-[#2e2b27] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex h-10 items-center justify-center gap-2 rounded-[8px] border border-[var(--hairline-strong)] bg-[var(--bg-raised)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-[background-color,transform] duration-150 hover:bg-[#2e2b27] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 sm:px-4"
             >
               <Camera className="h-4 w-4" strokeWidth={1.5} />
               <span>Jepret 0{activeFrameIndex + 1}</span>
@@ -477,7 +481,7 @@ export function ViewfinderStage({
               type="button"
               onClick={onCaptureAllFrames}
               disabled={isCapturingSequence}
-              className="flex h-10 items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-[13px] font-medium text-[#161513] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex h-10 items-center justify-center gap-2 rounded-[8px] bg-[var(--accent)] px-3 text-[13px] font-medium text-[#161513] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 sm:px-4"
             >
               <Play className="h-4 w-4 fill-current" strokeWidth={1.5} />
               <span>

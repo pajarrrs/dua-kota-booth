@@ -112,7 +112,7 @@ export function PrintedStripPanel({
   };
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--bg-deep)] p-5 lg:w-[320px] lg:border-l lg:border-t-0">
+    <aside className="flex w-full shrink-0 flex-col bg-[var(--bg-deep)] p-4 sm:p-5 lg:w-[320px] lg:border-l lg:border-[var(--hairline)]">
       {/* Header */}
       <div className="mb-4 flex items-center justify-between">
         <div>
@@ -145,7 +145,7 @@ export function PrintedStripPanel({
             <img
               src={previewUrl}
               alt="Pratinjau lembar cetak photostrip Dua Kota"
-              className="max-h-full w-auto max-w-full rounded-[4px] object-contain shadow-[0_12px_32px_rgba(0,0,0,0.48)]"
+              className="max-h-[420px] w-auto max-w-full rounded-[4px] object-contain shadow-[0_12px_32px_rgba(0,0,0,0.48)] lg:max-h-full"
             />
           </div>
         ) : (

@@ -138,7 +138,7 @@ export function ControlRail({
   };
 
   return (
-    <aside className="flex w-full shrink-0 flex-col gap-6 border-b border-[var(--hairline)] bg-[var(--bg-deep)] p-5 lg:w-[300px] lg:overflow-y-auto lg:border-b-0 lg:border-r">
+    <aside className="flex w-full shrink-0 flex-col gap-6 bg-[var(--bg-deep)] p-4 sm:p-5 lg:w-[300px] lg:overflow-y-auto lg:border-r lg:border-[var(--hairline)]">
       {/* Hidden file inputs */}
       <input
         ref={selfInputRef}
