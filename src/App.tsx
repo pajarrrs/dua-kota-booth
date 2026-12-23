@@ -132,13 +132,15 @@ export function App() {
   const partnerVideoRef = useRef<HTMLVideoElement | null>(null);
   const roomClientRef = useRef<LiveRoomClient | null>(null);
   const captureSequenceCancelRef = useRef(false);
-  const captureSingleRef = useRef<(targetIndex?: number, fromRemote?: boolean) => Promise<void>>(
+  const captureFrameRef = useRef<(slotIndex: number, fromRemoteTrigger?: boolean) => Promise<void>>(
     async () => {}
   );
-  const captureAllRef = useRef<(fromRemote?: boolean) => Promise<void>>(async () => {});
+  const totalFramesRef = useRef(STRIP_LAYOUTS['strip-4'].frameCount);
+  const remoteWatchdogRef = useRef<number | null>(null);
   const autoJoinRoomRef = useRef<string | null>(null);
 
   const totalFrames = STRIP_LAYOUTS[layoutId].frameCount;
+  totalFramesRef.current = totalFrames;
 
   // Update city clocks every 15 seconds
   useEffect(() => {
@@ -484,11 +486,32 @@ export function App() {
   }, [rawFrames, filterId, adjustments, effectiveSelfAdjustments]);
 
   const runCountdown = useCallback(
-    (seconds: number): Promise<boolean> => {
-      if (seconds <= 0) return Promise.resolve(true);
+    (seconds: number, slotIndex: number, shouldSync: boolean): Promise<boolean> => {
+      const emitSnapAndLeadIn = (resolve: (ok: boolean) => void) => {
+        if (shouldSync) {
+          roomClientRef.current?.sendCountdownEvent({ phase: 'snap', frameIndex: slotIndex });
+          // Small lead-in equal to typical WSS one-way transit so both devices snap together
+          window.setTimeout(() => resolve(true), 70);
+        } else {
+          resolve(true);
+        }
+      };
+
+      if (seconds <= 0) {
+        return new Promise((resolve) => emitSnapAndLeadIn(resolve));
+      }
+
       return new Promise((resolve) => {
         let remaining = seconds;
         setCountdownValue(remaining);
+        if (shouldSync) {
+          roomClientRef.current?.sendCountdownEvent({
+            phase: 'tick',
+            frameIndex: slotIndex,
+            value: remaining,
+          });
+        }
+
         const tick = window.setInterval(() => {
           if (captureSequenceCancelRef.current) {
             window.clearInterval(tick);
@@ -500,9 +523,16 @@ export function App() {
           if (remaining <= 0) {
             window.clearInterval(tick);
             setCountdownValue(null);
-            resolve(true);
+            emitSnapAndLeadIn(resolve);
           } else {
             setCountdownValue(remaining);
+            if (shouldSync) {
+              roomClientRef.current?.sendCountdownEvent({
+                phase: 'tick',
+                frameIndex: slotIndex,
+                value: remaining,
+              });
+            }
           }
         }, 1000);
       });
@@ -511,19 +541,22 @@ export function App() {
   );
 
   const handleCaptureSingleFrame = useCallback(
-    async (targetIndex = activeFrameIndex, fromRemote = false) => {
+    async (targetIndex = activeFrameIndex) => {
       if (isCapturingSequence) return;
       captureSequenceCancelRef.current = false;
       setIsCapturingSequence(true);
 
-      if (!fromRemote && mode === 'live' && liveState === 'connected') {
-        roomClientRef.current?.sendCountdown(Date.now() + timerSeconds * 1000, targetIndex);
-      }
+      const shouldSync = mode === 'live' && liveState === 'connected';
+      const completed = await runCountdown(timerSeconds, targetIndex, shouldSync);
 
-      const completed = await runCountdown(timerSeconds);
       if (completed) {
-        await captureFrameAt(targetIndex, fromRemote);
+        await captureFrameAt(targetIndex, false);
         setActiveFrameIndex((prev) => (prev + 1 < totalFrames ? prev + 1 : prev));
+        if (shouldSync) {
+          roomClientRef.current?.sendCountdownEvent({ phase: 'done', frameIndex: targetIndex });
+        }
+      } else if (shouldSync) {
+        roomClientRef.current?.sendCountdownEvent({ phase: 'cancel', frameIndex: targetIndex });
       }
       setIsCapturingSequence(false);
     },
@@ -539,48 +572,61 @@ export function App() {
     ]
   );
 
-  const handleCaptureAllFrames = useCallback(
-    async (fromRemote = false) => {
-      if (isCapturingSequence) return;
-      captureSequenceCancelRef.current = false;
-      setIsCapturingSequence(true);
+  const handleCaptureAllFrames = useCallback(async () => {
+    if (isCapturingSequence) return;
+    captureSequenceCancelRef.current = false;
+    setIsCapturingSequence(true);
 
-      if (!fromRemote && mode === 'live' && liveState === 'connected') {
-        roomClientRef.current?.sendCountdown(Date.now() + timerSeconds * 1000, 'all');
+    const shouldSync = mode === 'live' && liveState === 'connected';
+
+    for (let i = 0; i < totalFrames; i += 1) {
+      if (captureSequenceCancelRef.current) break;
+      setActiveFrameIndex(i);
+      const waitSec = i === 0 ? timerSeconds : Math.max(2, timerSeconds);
+      const completed = await runCountdown(waitSec, i, shouldSync);
+      if (!completed) break;
+      await captureFrameAt(i, false);
+      if (i < totalFrames - 1 && !captureSequenceCancelRef.current) {
+        await new Promise((r) => window.setTimeout(r, 350));
       }
+    }
 
-      for (let i = 0; i < totalFrames; i += 1) {
-        if (captureSequenceCancelRef.current) break;
-        setActiveFrameIndex(i);
-        const waitSec = i === 0 ? timerSeconds : Math.max(2, timerSeconds);
-        const completed = await runCountdown(waitSec);
-        if (!completed) break;
-        await captureFrameAt(i, fromRemote);
-      }
+    if (shouldSync) {
+      roomClientRef.current?.sendCountdownEvent({
+        phase: captureSequenceCancelRef.current ? 'cancel' : 'done',
+        frameIndex: totalFrames - 1,
+      });
+    }
+    setIsCapturingSequence(false);
+  }, [captureFrameAt, isCapturingSequence, liveState, mode, runCountdown, timerSeconds, totalFrames]);
 
-      setIsCapturingSequence(false);
-    },
-    [
-      captureFrameAt,
-      isCapturingSequence,
-      liveState,
-      mode,
-      runCountdown,
-      timerSeconds,
-      totalFrames,
-    ]
-  );
-
-  captureSingleRef.current = handleCaptureSingleFrame;
-  captureAllRef.current = handleCaptureAllFrames;
+  captureFrameRef.current = captureFrameAt;
 
   // Live WebSocket / WSS + WebRTC Room initialization
   useEffect(() => {
+    const resetRemoteWatchdog = (active: boolean) => {
+      if (remoteWatchdogRef.current !== null) {
+        window.clearTimeout(remoteWatchdogRef.current);
+        remoteWatchdogRef.current = null;
+      }
+      if (active) {
+        remoteWatchdogRef.current = window.setTimeout(() => {
+          setCountdownValue(null);
+          setIsCapturingSequence(false);
+        }, 12000);
+      }
+    };
+
     const client = new LiveRoomClient({
       getLocalVideoElement: () => selfVideoRef.current,
       onConnectionChange: (state, info) => {
         setLiveState(state);
         setLiveMessage(info ?? null);
+        if (state !== 'connected') {
+          resetRemoteWatchdog(false);
+          setCountdownValue(null);
+          setIsCapturingSequence(false);
+        }
       },
       onRemoteStream: (stream) => {
         setRemoteStream(stream);
@@ -596,13 +642,35 @@ export function App() {
         setPaperToneId(config.paperToneId);
         setFilterId(config.filterId);
         setSeamlessCenter(config.seamlessCenter);
+        if (
+          config.timerSeconds === 0 ||
+          config.timerSeconds === 3 ||
+          config.timerSeconds === 5
+        ) {
+          setTimerSeconds(config.timerSeconds);
+        }
       },
-      onSyncedCountdown: (_targetTs, frameIndex) => {
-        if (frameIndex === 'all') {
-          void captureAllRef.current(true);
-        } else {
-          setActiveFrameIndex(frameIndex);
-          void captureSingleRef.current(frameIndex, true);
+      onSyncedCountdown: (event) => {
+        if (event.phase === 'tick') {
+          resetRemoteWatchdog(true);
+          setIsCapturingSequence(true);
+          setActiveFrameIndex(event.frameIndex);
+          setCountdownValue(event.value ?? null);
+        } else if (event.phase === 'snap') {
+          resetRemoteWatchdog(true);
+          setIsCapturingSequence(true);
+          setActiveFrameIndex(event.frameIndex);
+          setCountdownValue(null);
+          void captureFrameRef.current(event.frameIndex, true);
+        } else if (event.phase === 'done' || event.phase === 'cancel') {
+          resetRemoteWatchdog(false);
+          setCountdownValue(null);
+          setIsCapturingSequence(false);
+          if (event.phase === 'done') {
+            setActiveFrameIndex((prev) =>
+              event.frameIndex + 1 < totalFramesRef.current ? event.frameIndex + 1 : prev
+            );
+          }
         }
       },
       onPartnerCapturedFrame: (frameIndex, dataUrl) => {
@@ -886,6 +954,9 @@ export function App() {
     captureSequenceCancelRef.current = true;
     setIsCapturingSequence(false);
     setCountdownValue(null);
+    if (mode === 'live' && liveState === 'connected') {
+      roomClientRef.current?.sendCountdownEvent({ phase: 'cancel', frameIndex: activeFrameIndex });
+    }
     setFrames(createEmptyFrames(totalFrames));
     setRawFrames(createEmptyFrames(totalFrames));
     setActiveFrameIndex(0);
@@ -996,6 +1067,7 @@ export function App() {
                 paperToneId,
                 filterId: nextFilter,
                 seamlessCenter,
+                timerSeconds,
               });
             }
           }}
@@ -1018,6 +1090,7 @@ export function App() {
                 paperToneId,
                 filterId,
                 seamlessCenter,
+                timerSeconds,
               });
             }
           }}
@@ -1030,6 +1103,7 @@ export function App() {
                 paperToneId: nextTone,
                 filterId,
                 seamlessCenter,
+                timerSeconds,
               });
             }
           }}
@@ -1043,6 +1117,7 @@ export function App() {
                   paperToneId,
                   filterId,
                   seamlessCenter: next,
+                  timerSeconds,
                 });
               }
               return next;
@@ -1156,7 +1231,18 @@ export function App() {
           guideMode={guideMode}
           onGuideModeChange={setGuideMode}
           timerSeconds={timerSeconds}
-          onTimerSecondsChange={setTimerSeconds}
+          onTimerSecondsChange={(nextSec) => {
+            setTimerSeconds(nextSec);
+            if (mode === 'live' && liveState === 'connected') {
+              roomClientRef.current?.sendConfig({
+                layoutId,
+                paperToneId,
+                filterId,
+                seamlessCenter,
+                timerSeconds: nextSec,
+              });
+            }
+          }}
           countdownValue={countdownValue}
           isCapturingSequence={isCapturingSequence}
           flashActive={flashActive}

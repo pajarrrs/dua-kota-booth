@@ -8,6 +8,13 @@ export interface RoomConfigSync {
   paperToneId: PaperToneId;
   filterId: NaturalFilterId;
   seamlessCenter: boolean;
+  timerSeconds?: 0 | 3 | 5;
+}
+
+export interface CountdownSyncEvent {
+  phase: 'tick' | 'snap' | 'done' | 'cancel';
+  frameIndex: number;
+  value?: number;
 }
 
 export interface RoomCallbacks {
@@ -17,7 +24,7 @@ export interface RoomCallbacks {
   onPartnerPreview: (dataUrl: string | null) => void;
   onPartnerProfile: (city: CityProfile) => void;
   onConfigSync: (config: RoomConfigSync) => void;
-  onSyncedCountdown: (targetTimestamp: number, frameIndex: number | 'all') => void;
+  onSyncedCountdown: (event: CountdownSyncEvent) => void;
   onPartnerCapturedFrame: (frameIndex: number, dataUrl: string) => void;
   onPartnerRetake: (frameIndex: number) => void;
 }
@@ -555,8 +562,12 @@ export class LiveRoomClient {
       }
 
       case 'sync-countdown': {
-        if (typeof msg.targetTimestamp === 'number') {
-          this.callbacks.onSyncedCountdown(msg.targetTimestamp, msg.frameIndex ?? 'all');
+        if (msg.phase && typeof msg.frameIndex === 'number') {
+          this.callbacks.onSyncedCountdown({
+            phase: msg.phase,
+            frameIndex: msg.frameIndex,
+            value: typeof msg.value === 'number' ? msg.value : undefined,
+          });
         }
         break;
       }
@@ -613,8 +624,13 @@ export class LiveRoomClient {
     this.send({ type: 'sync-config', config });
   }
 
-  sendCountdown(targetTimestamp: number, frameIndex: number | 'all') {
-    this.send({ type: 'sync-countdown', targetTimestamp, frameIndex });
+  sendCountdownEvent(event: CountdownSyncEvent) {
+    this.send({
+      type: 'sync-countdown',
+      phase: event.phase,
+      frameIndex: event.frameIndex,
+      ...(typeof event.value === 'number' ? { value: event.value } : {}),
+    });
   }
 
   sendCapturedFrame(frameIndex: number, dataUrl: string) {
